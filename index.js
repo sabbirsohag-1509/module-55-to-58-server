@@ -1,22 +1,54 @@
 const express = require("express");
 const app = express();
 const cors = require("cors");
-require('dotenv').config();
+require("dotenv").config();
 const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
+const admin = require("firebase-admin");
 const port = process.env.PORT || 3000;
-console.log(process.env)
+
+const serviceAccount = require("./smart-deals-firebase-adminsdk.json");
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount),
+});
 
 //middleware
 app.use(cors());
 app.use(express.json());
 
+const logger = (req, res, next) => {
+  console.log("Logging Info");
+  next();
+};
+
+const verifyFireBaseToken = async (req, res, next) => {
+  console.log("In the verify Middleware", req.headers.authorization);
+
+  if (!req.headers.authorization) {
+    return res.status(401).send({ message: "Unauthorized Access" });
+  }
+  const token = req.headers.authorization.split(" ")[1];
+
+  if (!token) {
+    return res.status(401).send({ message: "Unauthorized Access." });
+  }
+
+  //verify id token
+  try {
+    const userInfo = await admin.auth().verifyIdToken(token);
+    console.log("Decoded User Info:", userInfo);
+
+    next();
+  }
+  catch {
+    return res.status(401).send({ message: "Unauthorized Access." });
+  }
+};
+
 app.get("/", (req, res) => {
   res.send("Smart Deals Server is Running");
 });
 
-
-const uri =
-  `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@mycluster.eyaxb6h.mongodb.net/?appName=myCluster`;
+const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@mycluster.eyaxb6h.mongodb.net/?appName=myCluster`;
 
 // Create a MongoClient with a MongoClientOptions object to set the Stable API version
 const client = new MongoClient(uri, {
@@ -35,6 +67,7 @@ async function run() {
     const productsCollections = myDB.collection("products");
     const bidsCollections = myDB.collection("bids");
     const usersCollections = myDB.collection("users");
+    // const myProductCollections = myDB.collection("myProducts")
 
     //Users API
     app.post("/users", async (req, res) => {
@@ -45,7 +78,9 @@ async function run() {
       const existingUser = await usersCollections.findOne(query);
 
       if (existingUser) {
-        res.send({Message:"User already in Exist do need add to user again"});
+        res.send({
+          Message: "User already in Exist do need add to user again",
+        });
       } else {
         const result = await usersCollections.insertOne(newUser);
         res.send(result);
@@ -60,11 +95,27 @@ async function run() {
       res.send(result);
     });
 
-    // latest যে ৬ টা product সেটার api
-    app.get('/latestProducts', async (req, res) => {
-      const result = await productsCollections.find().sort({created_at: -1}).limit(6).toArray();
+    //
+
+    app.get("/newProduct", async (req, res) => {
+      const email = req.query.email;
+      const query = {};
+
+      const result = await productsCollections
+        .find({ sellerEmail: email })
+        .toArray();
       res.send(result);
-    })
+    });
+
+    // latest যে ৬ টা product সেটার api
+    app.get("/latestProducts", async (req, res) => {
+      const result = await productsCollections
+        .find()
+        .sort({ created_at: -1 })
+        .limit(6)
+        .toArray();
+      res.send(result);
+    });
 
     //2. GET
     //[N.B.=> ডাটা sort, skip, limit, ইত্যাদি কাজ গুলো এখান থেকে করতে পারবো ]
@@ -116,19 +167,25 @@ async function run() {
     //5. FIND data (অনেকটা get আর delete এর মতই)...
     app.get("/products/:id", async (req, res) => {
       const id = req.params.id;
-      const query = { _id : new ObjectId(id) };
+      const query = { _id: new ObjectId(id) };
       const result = await productsCollections.findOne(query);
       res.send(result);
     });
 
     //*****Bids Collection API's here*****//
 
-
     // GET
-    app.get("/bids", async (req, res) => {
+    app.get("/bids", logger, verifyFireBaseToken, async (req, res) => {
+      // console.log('header', req.headers)
       const email = req.query.email;
       const query = {};
+
       if (email) {
+
+        if (email !== req.token_email) {
+          return res.status(403).send({ message: "Forbidden Access" });
+        }
+
         query.buyerEmail = email;
       }
 
@@ -137,12 +194,15 @@ async function run() {
     });
 
     // Bids korar por-
-    app.get('/products/bids/:productId', async (req, res) => {
+    app.get("/products/bids/:productId", async (req, res) => {
       const productId = req.params.productId;
-      const query = { productId : productId }; //বাম পাশের টা ডাটাবেস এর productId...আর /:productId আমাদের এই id  
-      const result = await bidsCollections.find(query).sort({ offeredPrice : -1 }).toArray();
-      res.send(result); 
-    })
+      const query = { productId: productId }; //বাম পাশের টা ডাটাবেস এর productId...আর /:productId আমাদের এই id
+      const result = await bidsCollections
+        .find(query)
+        .sort({ offeredPrice: -1 })
+        .toArray();
+      res.send(result);
+    });
 
     //POST
     app.post("/bids", async (req, res) => {
@@ -187,9 +247,7 @@ async function run() {
     console.log(
       "Pinged your deployment. You successfully connected to MongoDB!"
     );
-  }
-  finally {
-
+  } finally {
   }
 }
 run().catch(console.dir);
